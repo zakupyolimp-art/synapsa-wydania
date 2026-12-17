@@ -1,0 +1,93 @@
+name: Wydanie Synapsy
+# Sprawdza prywatne repo źródłowe co ~3 h. Są zmiany w kodzie (nie same *.md) -> testy, budowa instalatora,
+# podpis i wydanie. Wydanie "latest" jest adresem, z którego Synapsa sprawdza aktualizacje.
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Zbuduj nawet bez zmian"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+env:
+  ZRODLO: git@github.com:zakupyolimp-art/synapsa.git
+  MANIFEST: https://github.com/zakupyolimp-art/synapsa-wydania/releases/latest/download/latest.json
+jobs:
+  sprawdz:
+    runs-on: ubuntu-latest
+    outputs:
+      buduj: ${{ steps.r.outputs.buduj }}
+      sha: ${{ steps.r.outputs.sha }}
+      numer: ${{ steps.r.outputs.numer }}
+    steps:
+      - name: Pobierz źródło (klucz tylko do odczytu)
+        run: |
+          mkdir -p ~/.ssh && printf '%s\n' "${{ secrets.SYNAPSA_DEPLOY_KEY }}" > ~/.ssh/id && chmod 600 ~/.ssh/id
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/id -o StrictHostKeyChecking=accept-new"
+          git clone -q "$ZRODLO" zrodlo
+      - id: r
+        run: |
+          cd zrodlo
+          sha=$(git rev-parse HEAD); numer=$(git rev-list --count HEAD)
+          prev=$(curl -fsSL "$MANIFEST" 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin).get("commit",""))' 2>/dev/null || true)
+          buduj=false
+          if [ "${{ inputs.force }}" = "true" ] || [ -z "$prev" ]; then buduj=true
+          elif [ "$prev" != "$sha" ] && git cat-file -e "$prev^{commit}" 2>/dev/null; then
+            if git diff --name-only "$prev" HEAD | grep -qvE '\.md$'; then buduj=true; fi
+          elif [ "$prev" != "$sha" ]; then buduj=true; fi
+          echo "wydane=$prev, źródło=$sha, budować=$buduj"
+          echo "buduj=$buduj" >> "$GITHUB_OUTPUT"; echo "sha=$sha" >> "$GITHUB_OUTPUT"; echo "numer=$numer" >> "$GITHUB_OUTPUT"
+  buduj:
+    needs: sprawdz
+    if: needs.sprawdz.outputs.buduj == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SYNAPSA_RELEASE_KEY: ${{ secrets.SYNAPSA_RELEASE_KEY }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pobierz źródło (dokładnie ten commit)
+        shell: bash
+        run: |
+          mkdir -p ~/.ssh && printf '%s\n' "${{ secrets.SYNAPSA_DEPLOY_KEY }}" > ~/.ssh/id
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/id -o StrictHostKeyChecking=accept-new"
+          git clone -q "$ZRODLO" zrodlo && cd zrodlo && git checkout -q "${{ needs.sprawdz.outputs.sha }}"
+      - name: Zależności i testy (bez zielonego strażnika nie ma wydania)
+        shell: bash
+        working-directory: zrodlo
+        run: |
+          python -m pip install --quiet -r requirements.txt pyinstaller cryptography
+          python straznik.py
+      - name: Numer wersji i adres aktualizacji
+        shell: bash
+        working-directory: zrodlo
+        run: |
+          wersja="0.4.${{ needs.sprawdz.outputs.numer }}"
+          printf '"""Jedno źródło numeru wersji Synapsy (nadpisane przez potok wydań)."""\nAPP_VERSION = "%s"\n' "$wersja" > version.py
+          printf '%s\n' "$MANIFEST" > update_url.txt
+          echo "WERSJA=$wersja" >> "$GITHUB_ENV"
+      - name: Instalator Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Budowa (PyInstaller + Inno Setup)
+        shell: pwsh
+        working-directory: zrodlo
+        run: powershell -ExecutionPolicy Bypass -File build\build.ps1
+      - name: Podpis i wydanie
+        shell: bash
+        working-directory: zrodlo
+        run: |
+          exe="installer/Synapsa-Setup-$WERSJA.exe"
+          url="https://github.com/${{ github.repository }}/releases/download/v$WERSJA/Synapsa-Setup-$WERSJA.exe"
+          git fetch -q --unshallow 2>/dev/null || true
+          prev=$(curl -fsSL "$MANIFEST" 2>/dev/null | python -c 'import sys,json; print(json.load(sys.stdin).get("commit",""))' 2>/dev/null || true)
+          if [ -n "$prev" ] && git cat-file -e "$prev^{commit}" 2>/dev/null; then zakres="$prev..HEAD"; else zakres="-15"; fi
+          notatki=$(git log --no-merges --pretty='- %s' $zakres | head -20)
+          python build/publish_release.py --installer "$exe" --url "$url" --version "$WERSJA" --commit "${{ needs.sprawdz.outputs.sha }}" --notes "$notatki"
+          gh release create "v$WERSJA" "$exe" installer/latest.json --repo "${{ github.repository }}" --title "Synapsa $WERSJA" --notes "$notatki" --latest
