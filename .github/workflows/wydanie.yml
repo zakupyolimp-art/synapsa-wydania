@@ -48,6 +48,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       PYTHONUTF8: "1"
+      PY_PYTHON: "3.12"
       PYTHONIOENCODING: utf-8
       SYNAPSA_RELEASE_KEY: ${{ secrets.SYNAPSA_RELEASE_KEY }}
     steps:
@@ -64,8 +65,8 @@ jobs:
         shell: bash
         working-directory: zrodlo
         run: |
-          python -m pip install --quiet -r requirements.txt pyinstaller cryptography
-          python straznik.py
+          py -m pip install --quiet -r requirements.txt pyinstaller cryptography
+          py straznik.py
       - name: Numer wersji i adres aktualizacji
         shell: bash
         working-directory: zrodlo
