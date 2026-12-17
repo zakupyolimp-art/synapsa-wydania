@@ -47,6 +47,8 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
       SYNAPSA_RELEASE_KEY: ${{ secrets.SYNAPSA_RELEASE_KEY }}
     steps:
       - uses: actions/setup-python@v5
